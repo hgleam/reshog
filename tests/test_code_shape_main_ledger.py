@@ -191,6 +191,47 @@ def test_pr_base_branch_is_used_first(tmp_path: Path, monkeypatch) -> None:
     assert len(failed) == 1 and f"a: {OVER} → {OVER + 1}" in failed[0], failed
 
 
+def _merge_without_commit(tmp: Path, *, as_main: bool) -> Path:
+    """別の枝で値を上げ、その枝を取り込む merge を commit 前で止める。"""
+    repo = _repo(tmp, _ledger(a=OVER))
+    _git(repo, "checkout", "-b", "other")
+    _commit(repo, _ledger(a=OVER + 5), "raised")
+    if as_main:
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "work")
+    _commit(repo, None, "mine")
+    _git(repo, "merge", "--no-commit", "--no-ff", "other")
+    return repo
+
+
+def test_merging_main_midway(tmp_path: Path) -> None:
+    """main を取り込む途中は、main で上がった値を落とさず、その上の増加は落とす。"""
+    repo = _merge_without_commit(tmp_path, as_main=True)
+    assert not _failed(_ledger(a=OVER + 5), repo)
+    failed = _failed(_ledger(a=OVER + 6), repo)
+    assert len(failed) == 1 and f"a: {OVER + 5} → {OVER + 6}" in failed[0], failed
+
+
+def test_merging_another_branch_midway(tmp_path: Path) -> None:
+    """main でない枝を取り込んでも、その枝が上げた値は通さない。"""
+    repo = _merge_without_commit(tmp_path, as_main=False)
+    failed = _failed(_ledger(a=OVER + 5), repo)
+    assert len(failed) == 1 and f"a: {OVER} → {OVER + 5}" in failed[0], failed
+
+
+def test_merging_another_branch_after_main_midway(tmp_path: Path) -> None:
+    """main の上昇を取り込み済みの枝は、main でない枝を取り込む途中でも通る。"""
+    repo = _repo(tmp_path, _ledger(a=OVER))
+    _git(repo, "branch", "side")
+    _commit(repo, _ledger(a=OVER + 5), "raised")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "side")
+    _commit(repo, None, "side-note")
+    _git(repo, "checkout", "work")
+    _git(repo, "merge", "--no-commit", "--no-ff", "side")
+    assert not _failed(_ledger(a=OVER + 5), repo)
+
+
 def test_the_gate_calls_the_main_comparison(monkeypatch) -> None:
     """門の入口（failures）が、main との比較を実際の台帳の置き場で呼んでいる。"""
     now = _ledger(a=OVER + 1) | {"unreadable": {}}
