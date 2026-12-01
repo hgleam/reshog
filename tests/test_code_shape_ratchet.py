@@ -7,8 +7,14 @@
 - 予算を超えている箇所の総数を増やさない
 - 読めなかった（測れていない）ファイルを増やさない（測れないものは、どれだけ膨らんでも鳴らないため）
 
-増やすなら `python3 scripts/code_shape --update-baseline <直したファイル…>` で、
-その行だけ台帳を書き直す（差分に出て目に入る）。
+予算内の行を台帳に反映するなら `python3 scripts/code_shape --update-baseline <直したファイル…>` で、
+その行だけ台帳を書き直す。
+**台帳を書き直しても、予算超えの値は上げられない**:
+台帳を枝の分かれ目（origin/main との merge-base）の台帳と比べ、予算超えの値の上昇と
+新しい予算超え（改名で鍵が変わったものを含む）、main に無い読めないファイルを落とす。
+台帳の置き場を移しても、分かれ目の元の台帳と比べる。直し方は分割か削減。
+main への push では分かれ目が自分自身になるので、この比較が効くのは PR の段。
+CI は checkout の fetch-depth: 0 が要る。
 ディレクトリの指標（dirs・prefixes）は、名指ししたファイルの親ディレクトリの行も書き直す
 （束ねたら動かしたファイルを名指し）。
 雛形の更新で指標が増えたら `--add-missing-kinds`（無い指標の行だけ足す）。
@@ -26,6 +32,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +55,11 @@ LABEL = {"files": "ファイルの実行行", "functions": "関数の中身の�
 #: 走査の母集団の下限（導入時の件数の 8 割ほど）。これを割ったら、測る場所の指定が壊れている。
 MIN_FILES = 23  # 実測 29 本の 8 割
 MIN_FUNCTIONS = 170  # 実測 212 本の 8 割
+
+
+#: 比べる相手の枝（PR の base の次に、上から順に引けるものを使う）。
+#: origin/HEAD は古い枝を指したまま残ることがあるので最後。
+MAIN_REFS = ("origin/main", "origin/master", "origin/HEAD")
 
 
 def grew_while_over_budget(kind: str, now: dict, base: dict) -> list[str]:
@@ -97,15 +110,115 @@ def checks(now: dict, base: dict | None) -> list[tuple[str, bool]]:
     return out
 
 
+def _git(root: Path, *args: str) -> tuple[int, str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       encoding="utf-8", env=env)
+    return r.returncode, r.stdout
+
+
+def _ledger_at(root: Path, base: str, rel: str) -> str | None:
+    """分かれ目での台帳の指定（git show に渡す形）。台帳が無かったときは None。
+
+    新しい置き場に無いだけで「比べる相手が無い」にすると、移すだけで比較を外せる。
+    移設元は、同じ名前でこの枝が消したファイル
+    （リポ全体で探すのは、ディレクトリごとの改名も拾うため。
+    残っている同名の台帳は別のプロジェクトのもの）。
+    """
+    code, listed = _git(root, "ls-tree", "-r", "-z", "--name-only", base, "--", ".")
+    if code != 0:
+        raise ValueError(f"{base[:7]} の中身を読めない")
+    names = listed.split("\0")
+    if rel in names:
+        return f"./{rel}"
+    code, deleted = _git(root, "diff", "--no-renames", "--no-relative", "--diff-filter=D",
+                         "--name-only", "-z", base)
+    if code != 0:
+        raise ValueError(f"{base[:7]} との差分を読めない")
+    moved = [n for n in deleted.split("\0") if n and Path(n).name == Path(rel).name]
+    if len(moved) == 1:
+        return moved[0]
+    if moved or any(n.startswith("scripts/code_shape/") for n in names):
+        raise ValueError(f"main に測る道具か台帳があるのに、{rel} の元の台帳を決められない"
+                         f"（候補: {moved or 'なし'}）")
+    return None
+
+
+def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
+    """枝の分かれ目（HEAD と main の merge-base）の台帳を返す。
+
+    比べる相手が無いときは (None, 理由)。相手があるはずなのに読めないときは ValueError。
+    main の先端でなく分かれ目を読むのは、main が後で値を下げただけの枝を落とさないため。
+    """
+    code, remotes = _git(root, "remote")
+    if code != 0:
+        if any((d / ".git").exists() for d in (root, *root.parents)):
+            raise ValueError("git を読めない")
+        return None, "git の外"
+    if "origin" not in remotes.split():
+        return None, "origin が無い"
+    pr_base = os.environ.get("GITHUB_BASE_REF")  # CI の checkout は origin/HEAD を作らない
+    for ref in ((f"origin/{pr_base}",) if pr_base else ()) + MAIN_REFS:
+        code, out = _git(root, "merge-base", "HEAD", ref)
+        if code == 0:
+            break
+    else:
+        raise ValueError(f"{MAIN_REFS} との分かれ目を引けない。"
+                         "CI は checkout の fetch-depth: 0 が要る")
+    base = out.strip()
+    found = _ledger_at(root, base, rel)
+    if found is None:
+        return None, "main にまだ台帳が無い"
+    code, text = _git(root, "show", f"{base}:{found}")
+    if code != 0:
+        raise ValueError(f"{base[:7]}:{found} を読めない")
+    return json.loads(text), ""
+
+
+def main_checks(ledger: dict | None, root: Path, rel: str) -> list[tuple[str, bool]]:
+    """台帳そのものを main の台帳と比べる。
+
+    台帳を書き直せば今の測定との比較は通るので、予算超えの値の上昇と新しい予算超えはここで落とす。
+    """
+    if ledger is None:  # 台帳が無いことは checks が落とす
+        return []
+    try:
+        main, why = main_ledger(root, rel)
+    except ValueError as e:
+        return [(f"main の台帳を読める（{e}）", False)]
+    if main is None:
+        return [(f"main の台帳と比べる相手が無い（{why}）", True)]
+    out = []
+    for kind in shape_mod.KINDS:
+        if kind not in main:  # 雛形の更新で足した指標は、main にはまだ無い
+            continue
+        here = {kind: ledger.get(kind, {})}
+        raised = grew_while_over_budget(kind, here, main)
+        born = born_over_budget(kind, here, main)
+        out.append((f"{LABEL[kind]}: 予算超えの値が main の台帳より上がっていない"
+                    f"（{raised or 'なし'}）", not raised))
+        out.append((f"{LABEL[kind]}: 台帳に main に無い予算超えを足していない（{born or 'なし'}）",
+                    not born))
+    added = sorted(set(ledger.get("unreadable", {})) - set(main.get("unreadable", {})))
+    out.append((f"台帳に main に無い読めないファイルを足していない（{added or 'なし'}）",
+                not added))
+    return out
+
+
 def _load() -> tuple[dict, dict | None]:
     base_path = shape_mod.BASELINE
     base = json.loads(base_path.read_text(encoding="utf-8")) if base_path.exists() else None
     return shape_mod.measure(), base
 
 
-def failures() -> list[str]:
+def all_checks() -> list[tuple[str, bool]]:
     now, base = _load()
-    return [label for label, ok in checks(now, base) if not ok]
+    rel = shape_mod.BASELINE.relative_to(shape_mod.ROOT).as_posix()
+    return checks(now, base) + main_checks(base, shape_mod.ROOT, rel)
+
+
+def failures() -> list[str]:
+    return [label for label, ok in all_checks() if not ok]
 
 
 def test_the_ratchet_bites() -> None:
@@ -132,9 +245,8 @@ def test_code_shape_ratchet() -> None:
 
 
 if __name__ == "__main__":
-    now, base = _load()
     ok = True
-    for label, res in checks(now, base):
+    for label, res in all_checks():
         print(("PASS " if res else "FAIL ") + label)
         ok = ok and res
     print()

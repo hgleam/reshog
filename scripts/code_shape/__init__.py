@@ -28,7 +28,7 @@ TypeScript/JavaScript は js/shape.py が測る（構文木なしで括弧の対
 使い方:
     python3 scripts/code_shape                                # いまの形の上位を出す
     python3 scripts/code_shape --update-baseline <パス…>
-        # 直した入れ物の行だけ台帳を書き直す（差分に出る）
+        # 直した入れ物の行だけ台帳を書き直す（予算超えの値は main の台帳より上げられない）
     python3 scripts/code_shape --update-baseline              # 台帳の作成・作り直し（全体）
     python3 scripts/code_shape --add-missing-kinds
         # 雛形の更新で増えた指標の行だけ足す（ある指標は動かさない）
