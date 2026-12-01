@@ -22,8 +22,11 @@ ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 @pytest.fixture(autouse=True)
-def _no_pr_base(monkeypatch) -> None:
+def _no_outer_git(monkeypatch) -> None:
     monkeypatch.delenv("GITHUB_BASE_REF", raising=False)  # CI の PR でだけ入る
+    # pre-commit が渡す GIT_INDEX_FILE などが残ると、使い捨てリポの比較が本体の index を読む
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key)
 
 
 def _ledger(**files: int) -> dict:
