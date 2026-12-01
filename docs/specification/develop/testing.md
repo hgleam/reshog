@@ -4,7 +4,7 @@
 
 `tests/` 配下、pytest。`collect`（外部コマンド I/O）をモックするため macOS 非依存で CI（Linux）でも動く。
 
-件数は pytest 収集数（parametrize 展開後）。合計 441。文書整合のスクリプト型テスト
+件数は pytest 収集数（parametrize 展開後）。合計 457。文書整合のスクリプト型テスト
 （`python3 tests/test_doc_*.py` でも走るもの）は pytest からは 1 件に見えるので 1 と数え、
 中の検査項目は「対象」に書く。この表と合計は `test_doc_test_counts.py` が実際の収集数と照合する。
 
@@ -44,6 +44,7 @@
 | `test_layer_side_effects.py` | 4 | 副作用のモジュール（`subprocess`・`urllib.request`）とファイルの書き換えを、表に載せたファイルだけが持つこと |
 | `test_definitions_live_apart.py` | 4 | 実装のファイルに定数・型を置かないこと（`models.py` は理由つきで黙認）／同じ値の定数を 2 か所に書かない |
 | `test_code_shape_ratchet.py` | 2 | コードの形（ファイル・関数の行数・複雑度・直下の本数）が台帳より悪化していないこと（予算超えを増やさない・新しく超えない） |
+| `test_code_shape_main_ledger.py` | 16 | 台帳を書き直しても、予算超えの値を main の台帳より上げられないこと |
 
 ### ドキュメント整合のテスト
 
@@ -120,3 +121,8 @@ PR を作るだけで「CI 緑 → 自動マージ → ブランチ削除」ま�
 掃除を別ワークフローに分けているのは、`GITHUB_TOKEN` 起点のマージが
 `push` / `pull_request closed` を発火せず、`--delete-branch` も
 `delete_branch_on_merge` も効かないため（schedule はこの制約を受けない）。
+
+## コードの形の門と main の台帳
+
+門は台帳を枝の分かれ目（`origin/main` との merge-base）の台帳とも比べ、予算超えの値の上昇と新しい予算超えを落とす
+（台帳を書き直しても通らない）。門を流す CI の job は checkout に `fetch-depth: 0` が要る。
