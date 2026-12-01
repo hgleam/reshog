@@ -150,7 +150,8 @@ def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
     比べる相手が無いときは (None, 理由)。相手があるはずなのに読めないときは ValueError。
     main の先端でなく分かれ目を読むのは、main が後で値を下げただけの枝を落とさないため。
     merge の途中（commit 前）は取り込む側も含めて分かれ目を取る（commit 後と同じ結果にする）。
-    対象外: squash・cherry-pick の途中、3 本以上を同時に取り込む merge、pre-merge-commit hook からの呼び出し。
+    対象外: squash・cherry-pick の途中、3 本以上を同時に取り込む merge、
+    pre-merge-commit hook からの呼び出し。
     """
     code, remotes = _git(root, "remote")
     if code != 0:
