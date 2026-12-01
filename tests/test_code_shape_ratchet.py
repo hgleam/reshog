@@ -144,6 +144,12 @@ def _ledger_at(root: Path, base: str, rel: str) -> str | None:
     return None
 
 
+def _heads(root: Path) -> tuple[str, ...]:
+    """分かれ目を取る側の先端。merge の途中は取り込む側も含める。"""
+    merging, _ = _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    return ("HEAD", "MERGE_HEAD") if merging == 0 else ("HEAD",)
+
+
 def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
     """枝の分かれ目（HEAD と main の merge-base）の台帳を返す。
 
@@ -160,8 +166,7 @@ def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
         return None, "git の外"
     if "origin" not in remotes.split():
         return None, "origin が無い"
-    merging, _ = _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-    heads = ("HEAD", "MERGE_HEAD") if merging == 0 else ("HEAD",)
+    heads = _heads(root)
     pr_base = os.environ.get("GITHUB_BASE_REF")  # CI の checkout は origin/HEAD を作らない
     for ref in ((f"origin/{pr_base}",) if pr_base else ()) + MAIN_REFS:
         code, out = _git(root, "merge-base", ref, *heads)
