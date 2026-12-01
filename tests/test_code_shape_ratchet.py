@@ -13,6 +13,10 @@
 台帳を枝の分かれ目（origin/main との merge-base）の台帳と比べ、予算超えの値の上昇と
 新しい予算超え（改名で鍵が変わったものを含む）、main に無い読めないファイルを落とす。
 台帳の置き場を移しても、分かれ目の元の台帳と比べる。直し方は分割か削減。
+**予算の定数 BUDGET も上げられない**:
+分かれ目の門（このファイル。置き場を移しても同じ名前の元の門）の BUDGET より大きい値を落とす。
+下げる・同じは通る。分かれ目に門か BUDGET という名前が無ければ比べない。
+BUDGET は直下のリテラルの代入で書き、後から書き換えない（比べる側は実行せずに読むため）。
 main への push では分かれ目が自分自身になるので、この比較が効くのは PR の段。
 CI は checkout の fetch-depth: 0 が要る。
 ディレクトリの指標（dirs・prefixes）は、名指ししたファイルの親ディレクトリの行も書き直す
@@ -31,6 +35,7 @@ CI は checkout の fetch-depth: 0 が要る。
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -117,30 +122,44 @@ def _git(root: Path, *args: str) -> tuple[int, str]:
     return r.returncode, r.stdout
 
 
-def _ledger_at(root: Path, base: str, rel: str) -> str | None:
-    """分かれ目での台帳の指定（git show に渡す形）。台帳が無かったときは None。
+def _at_base(root: Path, base: str, rel: str) -> tuple[list[str], list[str]]:
+    """(分かれ目にあるファイル, 分かれ目での rel の指定の候補)。候補は git show に渡す形。
 
-    新しい置き場に無いだけで「比べる相手が無い」にすると、移すだけで比較を外せる。
-    移設元は、同じ名前でこの枝が消したファイル
+    同じ置き場に無ければ、同じ名前でこの枝が消したファイル（移設元）を候補にする
     （リポ全体で探すのは、ディレクトリごとの改名も拾うため。
-    残っている同名の台帳は別のプロジェクトのもの）。
+    残っている同名のファイルは別のプロジェクトのもの）。
     """
     code, listed = _git(root, "ls-tree", "-r", "-z", "--name-only", base, "--", ".")
     if code != 0:
         raise ValueError(f"{base[:7]} の中身を読めない")
     names = listed.split("\0")
     if rel in names:
-        return f"./{rel}"
+        return names, [f"./{rel}"]
     code, deleted = _git(root, "diff", "--no-renames", "--no-relative", "--diff-filter=D",
                          "--name-only", "-z", base)
     if code != 0:
         raise ValueError(f"{base[:7]} との差分を読めない")
-    moved = [n for n in deleted.split("\0") if n and Path(n).name == Path(rel).name]
-    if len(moved) == 1:
-        return moved[0]
-    if moved or any(n.startswith("scripts/code_shape/") for n in names):
+    return names, [n for n in deleted.split("\0") if n and Path(n).name == Path(rel).name]
+
+
+def _show(root: Path, base: str, found: str) -> str:
+    code, text = _git(root, "show", f"{base}:{found}")
+    if code != 0:
+        raise ValueError(f"{base[:7]}:{found} を読めない")
+    return text
+
+
+def _ledger_at(root: Path, base: str, rel: str) -> str | None:
+    """分かれ目での台帳の指定。台帳が無かったときは None。
+
+    新しい置き場に無いだけで「比べる相手が無い」にすると、移すだけで比較を外せる。
+    """
+    names, found = _at_base(root, base, rel)
+    if len(found) == 1:
+        return found[0]
+    if found or any(n.startswith("scripts/code_shape/") for n in names):
         raise ValueError(f"main に測る道具か台帳があるのに、{rel} の元の台帳を決められない"
-                         f"（候補: {moved or 'なし'}）")
+                         f"（候補: {found or 'なし'}）")
     return None
 
 
@@ -150,14 +169,15 @@ def _heads(root: Path) -> tuple[str, ...]:
     return ("HEAD", "MERGE_HEAD") if merging == 0 else ("HEAD",)
 
 
-def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
-    """枝の分かれ目（HEAD と main の merge-base）の台帳を返す。
+def fork_point(root: Path) -> tuple[str | None, str]:
+    """枝の分かれ目（HEAD と main の merge-base）を返す。
 
     比べる相手が無いときは (None, 理由)。相手があるはずなのに読めないときは ValueError。
     main の先端でなく分かれ目を読むのは、main が後で値を下げただけの枝を落とさないため。
     merge の途中（commit 前）は取り込む側も含めて分かれ目を取る（commit 後と同じ結果にする）。
-    対象外: squash・cherry-pick の途中、3 本以上を同時に取り込む merge、
+    対象外: squash（commit 後も同じ）・cherry-pick の途中、3 本以上を同時に取り込む merge、
     pre-merge-commit hook からの呼び出し。
+    3 本以上の merge は、途中で通っても commit 後に落ちることもある。
     """
     code, remotes = _git(root, "remote")
     if code != 0:
@@ -175,14 +195,71 @@ def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
     else:
         raise ValueError(f"{MAIN_REFS} との分かれ目を引けない。"
                          "CI は checkout の fetch-depth: 0 が要る")
-    base = out.strip()
+    return out.strip(), ""
+
+
+def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
+    """分かれ目の台帳を返す。比べる相手が無いときは (None, 理由)、読めないときは ValueError。"""
+    base, why = fork_point(root)
+    if base is None:
+        return None, why
     found = _ledger_at(root, base, rel)
     if found is None:
         return None, "main にまだ台帳が無い"
-    code, text = _git(root, "show", f"{base}:{found}")
-    if code != 0:
-        raise ValueError(f"{base[:7]}:{found} を読めない")
-    return json.loads(text), ""
+    return json.loads(_show(root, base, found)), ""
+
+
+def _names_budget(tree: ast.AST) -> bool:
+    """どこかに BUDGET という名前（変数・import した名前）があるか。文字列の中は数えない。"""
+    return any("BUDGET" in (getattr(n, "id", None),
+                            getattr(n, "asname", None) or getattr(n, "name", None))
+               for n in ast.walk(tree))
+
+
+def _budget_in(source: str, owner: str) -> dict:
+    """門のソースの直下で BUDGET に代入しているリテラル（実行せず構文木で読む）。
+
+    BUDGET という名前が無ければ空。名前があるのに直下のリテラル代入が取れなければ ValueError
+    （import・if の中・タプル代入を「予算が無い」と扱うと、次の PR で黙って上げられる）。
+    """
+    try:
+        tree = ast.parse(source)
+        values = [node.value for node in tree.body
+                  if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+                  and any(getattr(t, "id", "") == "BUDGET"
+                          for t in getattr(node, "targets", None) or [node.target])]
+        if values:
+            return dict(ast.literal_eval(values[-1]))
+    except (SyntaxError, ValueError, TypeError) as e:
+        raise ValueError(f"{owner}の BUDGET を値として読めない: {e}") from e
+    if _names_budget(tree):
+        raise ValueError(f"{owner}の BUDGET を値として読めない: 直下のリテラル代入でない")
+    return {}
+
+
+def budget_checks(root: Path, gate: Path, budget: dict) -> list[tuple[str, bool]]:
+    """予算の定数を比べる（定数を上げれば台帳の比較が通るので、ここで落とす）。
+
+    root はリポジトリの直下、gate は BUDGET を書いたファイル、budget は効いている値。
+    gate の書き方も見るのは、読めない形を main に入れると、以後の比較ができなくなるため。
+    """
+    try:
+        written = _budget_in(gate.read_text(encoding="utf-8"), "この門") == budget
+        out = [("予算の定数 BUDGET が直下のリテラルのまま効いている", written)]
+        base, _ = fork_point(root)
+        if base is None:
+            return out
+        rel = gate.resolve().relative_to(root).as_posix()
+        _, found = _at_base(root, base, rel)
+        if len(found) > 1:
+            raise ValueError(f"{rel} の元の門を決められない（候補: {found}）")
+        main = _budget_in(_show(root, base, found[0]), "main の門") if found else {}
+    except ValueError as e:
+        return [(f"予算の定数 BUDGET を確かめられる（{e}）", False)]
+    raised = [f"{kind}: {main[kind]} → {v}" for kind, v in budget.items()
+              if kind in main and v > main[kind]]
+    return [*out, (f"予算の定数 BUDGET が main より上がっていない（{raised or 'なし'}）",
+                   not raised)]
 
 
 def main_checks(ledger: dict | None, root: Path, rel: str) -> list[tuple[str, bool]]:
@@ -224,7 +301,8 @@ def _load() -> tuple[dict, dict | None]:
 def all_checks() -> list[tuple[str, bool]]:
     now, base = _load()
     rel = shape_mod.BASELINE.relative_to(shape_mod.ROOT).as_posix()
-    return checks(now, base) + main_checks(base, shape_mod.ROOT, rel)
+    return (checks(now, base) + main_checks(base, shape_mod.ROOT, rel)
+            + budget_checks(shape_mod.ROOT, Path(__file__), BUDGET))
 
 
 def failures() -> list[str]:

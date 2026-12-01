@@ -18,6 +18,7 @@ tests/
 ├── test_claude_sessions.py         # --project の Claude Code のセッション
 ├── test_cli_smoke.py               # 実エントリを subprocess で叩く
 ├── test_cli_view.py                # 表示の振り分けと --watch
+├── test_code_shape_main_budget.py     # 予算の定数 BUDGET を main より上げられないことの検査
 ├── test_code_shape_main_ledger.py     # 台帳を書き直しても予算超えを上げられないことの検査
 ├── test_code_shape_ratchet.py      # コードの形の悪化した向きだけ落とす
 ├── test_control.py                 # プロセス停止の結果コード
