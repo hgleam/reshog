@@ -149,6 +149,8 @@ def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
 
     比べる相手が無いときは (None, 理由)。相手があるはずなのに読めないときは ValueError。
     main の先端でなく分かれ目を読むのは、main が後で値を下げただけの枝を落とさないため。
+    merge の途中（commit 前）は取り込む側も含めて分かれ目を取る（commit 後と同じ結果にする）。
+    対象外: squash・cherry-pick の途中、3 本以上を同時に取り込む merge、pre-merge-commit hook からの呼び出し。
     """
     code, remotes = _git(root, "remote")
     if code != 0:
@@ -157,9 +159,11 @@ def main_ledger(root: Path, rel: str) -> tuple[dict | None, str]:
         return None, "git の外"
     if "origin" not in remotes.split():
         return None, "origin が無い"
+    merging, _ = _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    heads = ("HEAD", "MERGE_HEAD") if merging == 0 else ("HEAD",)
     pr_base = os.environ.get("GITHUB_BASE_REF")  # CI の checkout は origin/HEAD を作らない
     for ref in ((f"origin/{pr_base}",) if pr_base else ()) + MAIN_REFS:
-        code, out = _git(root, "merge-base", "HEAD", ref)
+        code, out = _git(root, "merge-base", ref, *heads)
         if code == 0:
             break
     else:
